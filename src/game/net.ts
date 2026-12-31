@@ -3,20 +3,42 @@ import type { ConnectionStatus, NetMessage, NetRole } from './types';
 
 export const ROOM_PREFIX = 'neonrounds-v1-';
 export const PING_INTERVAL_MS = 1500;
-export const CONNECT_TIMEOUT_MS = 14000;
+export const CONNECT_TIMEOUT_MS = 15000;
+export const MAX_JOIN_RETRIES = 1;
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 /**
- * Public STUN servers for reliable WebRTC NAT traversal across home Wi-Fi, 4G/5G, and routers.
+ * Public STUN + free TURN relay servers for reliable WebRTC NAT traversal
+ * across home Wi-Fi, 4G/5G mobile data, and strict CGNAT/firewall routers.
  */
 export const PEER_ICE_CONFIG: RTCConfiguration = {
   iceServers: [
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
-    { urls: 'stun:stun2.l.google.com:19302' },
     { urls: 'stun:stun.cloudflare.com:3478' },
+    {
+      urls: 'turn:openrelay.metered.ca:80',
+      username: 'openrelayproject',
+      credential: 'openrelayproject',
+    },
+    {
+      urls: 'turn:openrelay.metered.ca:443',
+      username: 'openrelayproject',
+      credential: 'openrelayproject',
+    },
+    {
+      urls: 'turn:openrelay.metered.ca:443?transport=tcp',
+      username: 'openrelayproject',
+      credential: 'openrelayproject',
+    },
   ],
 };
+
+export const PEER_CONSTRUCTOR_OPTIONS = {
+  secure: true,
+  debug: 1,
+  config: PEER_ICE_CONFIG,
+} as const;
 
 export function generateRoomCode(): string {
   let code = '';
@@ -28,6 +50,7 @@ export function generateRoomCode(): string {
 
 export function sanitizeRoomCode(raw: string): string {
   return raw
+    .trim()
     .toUpperCase()
     .replace(/[^A-Z0-9]/g, '')
     .slice(0, 4);
@@ -58,19 +81,53 @@ export function parseRoomCodeFromSearch(search: string): string | null {
   }
 }
 
+/**
+ * Maps PeerJS / WebRTC error types to clear, actionable diagnostic messages.
+ */
+export function mapPeerErrorMessage(errType: string, roomCode?: string): string {
+  const cleanCode = roomCode ? sanitizeRoomCode(roomCode) : '';
+  switch (errType) {
+    case 'peer-unavailable':
+      return cleanCode
+        ? `Room ${cleanCode} not found (check code)`
+        : 'Room not found (check code)';
+    case 'network':
+    case 'server-error':
+    case 'socket-error':
+    case 'socket-closed':
+      return 'Signaling server unreachable';
+    case 'browser-incompatible':
+      return 'WebRTC unsupported in this browser';
+    case 'ssl-unavailable':
+      return 'Secure connection (HTTPS) required';
+    case 'webrtc':
+      return 'ICE/Firewall negotiation failed — Retry';
+    case 'invalid-id':
+    case 'invalid-key':
+      return 'Invalid room code (check code)';
+    case 'timeout':
+      return 'ICE/Firewall timeout — Retry';
+    default:
+      return errType
+        ? `Connection failed (${errType}) — Retry`
+        : 'Connection Failed — Retry';
+  }
+}
+
 /** Human-readable status copy matching internet multiplayer UX requirements. */
-export function formatConnectionStatus(status: ConnectionStatus, error?: string): string {
+export function formatConnectionStatus(status: ConnectionStatus, detail?: string): string {
+  const trimmed = detail ? detail.trim() : '';
   switch (status) {
     case 'creating':
-      return 'Creating Room...';
+      return trimmed || 'Creating Room...';
     case 'waiting':
-      return 'Waiting for Opponent...';
+      return trimmed || 'Waiting for Opponent...';
     case 'connecting':
-      return 'Connecting...';
+      return trimmed || 'Connecting...';
     case 'connected':
-      return 'Connected';
+      return trimmed || 'Connected';
     case 'error':
-      return error && error.trim().length > 0 ? error : 'Connection Failed — Retry';
+      return trimmed || 'Connection Failed — Retry';
     default:
       return '';
   }
@@ -102,10 +159,12 @@ export interface NetCallbacks {
 
 /**
  * Internet-ready PeerJS WebRTC P2P multiplayer manager.
- * - Traverses NATs via Google + Cloudflare STUN iceServers
- * - Uses namespaced IDs (`neonrounds-v1-XXXX`) mapped from crisp 4-character codes
+ * - Traverses home Wi-Fi, 4G/5G mobile data, and strict CGNAT via STUN + TURN relays
+ * - Uses namespaced IDs (`neonrounds-v1-XXXX`) mapped from normalized 4-character codes
+ * - Waits for `peer.on('open')` before calling `peer.connect(...)`
+ * - Enforces a 15s handshake timeout with 1 automatic retry on ICE/firewall timeout
+ * - Keeps signaling connection alive via automatic `peer.reconnect()` on drop
  * - Runs a 1.5s ping/pong heartbeat for live RTT latency monitoring
- * - Enforces connection timeouts and graceful disconnect teardown
  */
 export class PeerNetManager {
   private peer: Peer | null = null;
@@ -115,6 +174,7 @@ export class PeerNetManager {
   private pingMs: number | null = null;
   private pingTimer: ReturnType<typeof setInterval> | null = null;
   private connectTimeout: ReturnType<typeof setTimeout> | null = null;
+  private joinRetriesLeft = 0;
   private callbacks: NetCallbacks;
 
   constructor(callbacks: NetCallbacks) {
@@ -148,6 +208,42 @@ export class PeerNetManager {
     }
   }
 
+  private teardownPeerOnly(): void {
+    this.clearTimers();
+    this.pingMs = null;
+    this.callbacks.onPingUpdate?.(null);
+    if (this.conn) {
+      const oldConn = this.conn;
+      this.conn = null;
+      try {
+        oldConn.close();
+      } catch {
+        // ignore
+      }
+    }
+    if (this.peer) {
+      const oldPeer = this.peer;
+      this.peer = null;
+      try {
+        oldPeer.destroy();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  private attachSignalingReconnect(peer: Peer): void {
+    peer.on('disconnected', () => {
+      if (this.peer !== peer || peer.destroyed) return;
+      // Keep Host waiting in lobby & active sessions reachable on the signaling server
+      try {
+        peer.reconnect();
+      } catch {
+        // Ignore if peer already torn down
+      }
+    });
+  }
+
   private startHeartbeat(): void {
     if (this.pingTimer !== null) clearInterval(this.pingTimer);
     const sendPing = () => {
@@ -168,10 +264,12 @@ export class PeerNetManager {
     this.callbacks.onStatusChange('creating');
 
     const peer = new Peer(buildPeerId(code), {
-      debug: 0,
+      secure: PEER_CONSTRUCTOR_OPTIONS.secure,
+      debug: PEER_CONSTRUCTOR_OPTIONS.debug,
       config: PEER_ICE_CONFIG,
     });
     this.peer = peer;
+    this.attachSignalingReconnect(peer);
 
     peer.on('open', () => {
       if (this.peer !== peer) return;
@@ -188,16 +286,6 @@ export class PeerNetManager {
       this.setupConnection(connection, 'host');
     });
 
-    peer.on('disconnected', () => {
-      if (this.peer !== peer) return;
-      // Attempt signaling server reconnect transparently without killing active P2P session
-      try {
-        peer.reconnect();
-      } catch {
-        // Ignore if peer already torn down
-      }
-    });
-
     peer.on('error', (err) => {
       if (this.peer !== peer) return;
       if (err.type === 'unavailable-id') {
@@ -205,8 +293,12 @@ export class PeerNetManager {
         this.hostRoom();
         return;
       }
+      // Don't drop a live connected P2P game over a transient signaling blip
+      if (this.isConnected() && (err.type === 'network' || err.type === 'socket-error')) {
+        return;
+      }
       this.clearTimers();
-      this.callbacks.onStatusChange('error', 'Connection Failed — Retry');
+      this.callbacks.onStatusChange('error', mapPeerErrorMessage(err.type));
     });
 
     return code;
@@ -222,24 +314,45 @@ export class PeerNetManager {
     this.disconnect();
     this.roomCode = code;
     this.role = 'client';
-    this.callbacks.onStatusChange('connecting');
+    this.joinRetriesLeft = MAX_JOIN_RETRIES;
+    this.attemptJoin(code, false);
+  }
+
+  private attemptJoin(code: string, isRetry: boolean): void {
+    this.teardownPeerOnly();
+    this.roomCode = code;
+    this.role = 'client';
+    this.callbacks.onStatusChange(
+      'connecting',
+      isRetry ? 'ICE/Firewall timeout — Retrying...' : 'Connecting...'
+    );
 
     const peer = new Peer({
-      debug: 0,
+      secure: PEER_CONSTRUCTOR_OPTIONS.secure,
+      debug: PEER_CONSTRUCTOR_OPTIONS.debug,
       config: PEER_ICE_CONFIG,
     });
     this.peer = peer;
+    this.attachSignalingReconnect(peer);
 
-    // Prevent hanging indefinitely on unreachable rooms or strict symmetric NATs
+    // Prevent hanging indefinitely on unreachable rooms or strict symmetric NATs;
+    // automatically retry once before surfacing the final diagnostic error.
     this.connectTimeout = setTimeout(() => {
-      if (this.peer === peer && (!this.conn || !this.conn.open)) {
-        this.disconnect();
-        this.callbacks.onStatusChange('error', 'Connection Failed — Retry');
+      if (this.peer !== peer || (this.conn && this.conn.open)) return;
+      if (this.joinRetriesLeft > 0) {
+        this.joinRetriesLeft -= 1;
+        this.attemptJoin(code, true);
+        return;
       }
+      this.teardownPeerOnly();
+      this.role = 'offline';
+      this.callbacks.onStatusChange('error', mapPeerErrorMessage('timeout', code));
     }, CONNECT_TIMEOUT_MS);
 
+    let connectInitiated = false;
     peer.on('open', () => {
-      if (this.peer !== peer) return;
+      if (this.peer !== peer || connectInitiated) return;
+      connectInitiated = true;
       const connection = peer.connect(buildPeerId(code), {
         reliable: true,
         serialization: 'json',
@@ -249,12 +362,12 @@ export class PeerNetManager {
 
     peer.on('error', (err) => {
       if (this.peer !== peer) return;
+      // Don't interrupt an already-open P2P match over a transient signaling blip
+      if (this.isConnected() && (err.type === 'network' || err.type === 'socket-error')) {
+        return;
+      }
       this.clearTimers();
-      const msg =
-        err.type === 'peer-unavailable'
-          ? `Room ${code} not found — Retry`
-          : 'Connection Failed — Retry';
-      this.callbacks.onStatusChange('error', msg);
+      this.callbacks.onStatusChange('error', mapPeerErrorMessage(err.type, code));
     });
   }
 
@@ -267,6 +380,7 @@ export class PeerNetManager {
         clearTimeout(this.connectTimeout);
         this.connectTimeout = null;
       }
+      this.joinRetriesLeft = 0;
       this.pingMs = null;
       this.callbacks.onStatusChange('connected');
       this.callbacks.onPeerConnected(role);
@@ -302,14 +416,14 @@ export class PeerNetManager {
       if (this.role === 'host') {
         this.callbacks.onStatusChange('waiting');
       } else {
-        this.callbacks.onStatusChange('error', 'Connection Failed — Retry');
+        this.callbacks.onStatusChange('error', 'Opponent left or connection dropped — Retry');
       }
     });
 
     connection.on('error', () => {
       if (this.conn !== connection) return;
       this.clearTimers();
-      this.callbacks.onStatusChange('error', 'Connection Failed — Retry');
+      this.callbacks.onStatusChange('error', mapPeerErrorMessage('webrtc', this.roomCode));
     });
   }
 
@@ -324,25 +438,8 @@ export class PeerNetManager {
   }
 
   public disconnect(): void {
-    this.clearTimers();
-    this.pingMs = null;
-    this.callbacks.onPingUpdate?.(null);
-    if (this.conn) {
-      try {
-        this.conn.close();
-      } catch {
-        // ignore
-      }
-      this.conn = null;
-    }
-    if (this.peer) {
-      try {
-        this.peer.destroy();
-      } catch {
-        // ignore
-      }
-      this.peer = null;
-    }
+    this.joinRetriesLeft = 0;
+    this.teardownPeerOnly();
     this.role = 'offline';
     this.roomCode = '';
     this.callbacks.onStatusChange('idle');

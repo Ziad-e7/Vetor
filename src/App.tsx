@@ -726,25 +726,37 @@ export default function App() {
                   id="join-code-input"
                   type="text"
                   autoFocus
-                  maxLength={4}
                   value={joinCode}
                   onChange={(e) => setJoinCode(sanitizeRoomCode(e.target.value))}
                   placeholder="ABCD"
                   className="font-mono-hud w-full py-2.5 text-center text-2xl font-medium tracking-[0.35em] uppercase text-[#f5f6fa] bg-[#111116] border border-white/20 rounded-sm outline-none focus:border-[#22d3ee]"
                 />
 
-                {(netError || netStatus === 'error') && (
-                  <p className="font-mono-hud text-[11px] text-[#fb7185] text-center">
+                {netStatus === 'error' && (
+                  <p
+                    data-testid="join-status-msg"
+                    className="font-mono-hud text-[11px] text-[#fb7185] text-center"
+                  >
                     {formatConnectionStatus('error', netError)}
                   </p>
                 )}
-                {netStatus === 'connecting' && !netError && (
-                  <p className="font-mono-hud text-[11px] text-[#22d3ee] text-center">
-                    {formatConnectionStatus('connecting')}
+                {netStatus === 'connecting' && (
+                  <p
+                    data-testid="join-status-msg"
+                    className={`font-mono-hud text-[11px] text-center ${
+                      netError.toLowerCase().includes('retry')
+                        ? 'text-[#facc15]'
+                        : 'text-[#22d3ee]'
+                    }`}
+                  >
+                    {formatConnectionStatus('connecting', netError)}
                   </p>
                 )}
-                {netStatus === 'connected' && !netError && (
-                  <p className="font-mono-hud text-[11px] text-[#4ade80] text-center">
+                {netStatus === 'connected' && (
+                  <p
+                    data-testid="join-status-msg"
+                    className="font-mono-hud text-[11px] text-[#4ade80] text-center"
+                  >
                     {formatConnectionStatus('connected')}
                   </p>
                 )}

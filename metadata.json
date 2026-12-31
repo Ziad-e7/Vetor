@@ -1,0 +1,6 @@
+{
+  "name": "Vector",
+  "description": "Ultra-responsive minimalist 2D platformer shooter foundation with crisp jumping, coyote time, jump buffering, omnidirectional dashing, and 360-degree mouse aiming.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -97,6 +97,13 @@ export default function App() {
   const [roomCode, setRoomCode] = useState('');
   const [copied, setCopied] = useState(false);
   const [linkCopied, setLinkCopied] = useState(false);
+  const [relayOnly, setRelayOnly] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('vector_relay_only') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [customizeOpen, setCustomizeOpen] = useState(false);
   const [localLoadout, setLocalLoadout] = useState<PlayerLoadout>(() =>
     loadSavedLoadout(DEFAULT_P1_LOADOUT)
@@ -148,7 +155,7 @@ export default function App() {
       setJoinCode(inviteCode);
       setLobbyView('join');
       setNetError('');
-      engine.joinGame(inviteCode);
+      engine.joinGame(inviteCode, relayOnly);
     }
 
     return () => {
@@ -164,11 +171,28 @@ export default function App() {
     engineRef.current?.startSolo();
   };
 
+  const handleRelayToggle = (next: boolean) => {
+    setRelayOnly(next);
+    try {
+      localStorage.setItem('vector_relay_only', next ? '1' : '0');
+    } catch {
+      // ignore storage errors
+    }
+    engineRef.current?.setRelayOnly(next);
+    // If host is still waiting in lobby with no peer yet, recreate peer immediately with new ICE policy
+    if (lobbyView === 'host' && !hud.connectedPeer && !hud.onlineLobbyActive) {
+      setNetError('');
+      setCopied(false);
+      const code = engineRef.current?.hostGame(hostMode, next) ?? '';
+      setRoomCode(code);
+    }
+  };
+
   const handleOpenHost = () => {
     setNetError('');
     setCopied(false);
     setLobbyView('host');
-    const code = engineRef.current?.hostGame(hostMode) ?? '';
+    const code = engineRef.current?.hostGame(hostMode, relayOnly) ?? '';
     setRoomCode(code);
   };
 
@@ -264,7 +288,7 @@ export default function App() {
   const handleJoinSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setNetError('');
-    engineRef.current?.joinGame(joinCode);
+    engineRef.current?.joinGame(joinCode, relayOnly);
   };
 
   const handleCancelSubLobby = () => {
@@ -660,6 +684,22 @@ export default function App() {
                   Auto-Rotate: {hud.autoRotate ? 'On' : 'Off'}
                 </button>
 
+                <label
+                  data-testid="host-relay-toggle-label"
+                  className="cursor-pointer w-full flex items-center justify-between gap-2 px-2.5 py-1.5 bg-[#111116] border border-white/10 rounded-sm hover:border-white/25 transition-colors"
+                >
+                  <span className="font-mono-hud text-[10px] uppercase tracking-[0.08em] text-[#cbd5e1]">
+                    Strict Network Mode (Relay)
+                  </span>
+                  <input
+                    type="checkbox"
+                    data-testid="host-relay-checkbox"
+                    checked={relayOnly}
+                    onChange={(e) => handleRelayToggle(e.target.checked)}
+                    className="w-3.5 h-3.5 accent-[#22d3ee] cursor-pointer shrink-0"
+                  />
+                </label>
+
                 <p
                   className={`font-mono-hud text-[11px] text-center ${
                     netStatus === 'error'
@@ -731,6 +771,22 @@ export default function App() {
                   placeholder="ABCD"
                   className="font-mono-hud w-full py-2.5 text-center text-2xl font-medium tracking-[0.35em] uppercase text-[#f5f6fa] bg-[#111116] border border-white/20 rounded-sm outline-none focus:border-[#22d3ee]"
                 />
+
+                <label
+                  data-testid="join-relay-toggle-label"
+                  className="cursor-pointer w-full flex items-center justify-between gap-2 px-2.5 py-1.5 bg-[#111116] border border-white/10 rounded-sm hover:border-white/25 transition-colors"
+                >
+                  <span className="font-mono-hud text-[10px] uppercase tracking-[0.08em] text-[#cbd5e1]">
+                    Strict Network Mode (Relay)
+                  </span>
+                  <input
+                    type="checkbox"
+                    data-testid="join-relay-checkbox"
+                    checked={relayOnly}
+                    onChange={(e) => handleRelayToggle(e.target.checked)}
+                    className="w-3.5 h-3.5 accent-[#22d3ee] cursor-pointer shrink-0"
+                  />
+                </label>
 
                 {netStatus === 'error' && (
                   <p

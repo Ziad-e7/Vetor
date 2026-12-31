@@ -521,13 +521,17 @@ export class GameEngine {
     this.startMatch('solo', 'offline', mapToLoad);
   }
 
-  public hostGame(matchType: MatchType): string {
+  public hostGame(matchType: MatchType, relayOnly?: boolean): string {
     this.sound.unlock();
     this.hostMatchType = matchType === 'pvp' ? 'pvp' : 'coop';
-    const code = this.net.hostRoom();
+    const code = this.net.hostRoom(relayOnly);
     this.roomCode = code;
     this.netRole = 'host';
     return code;
+  }
+
+  public setRelayOnly(enabled: boolean): void {
+    this.net.setRelayOnly(enabled);
   }
 
   public setHostMatchType(matchType: 'coop' | 'pvp'): void {
@@ -624,10 +628,10 @@ export class GameEngine {
     this.emitHudIfChanged(true);
   }
 
-  public joinGame(code: string): void {
+  public joinGame(code: string, relayOnly?: boolean): void {
     this.sound.unlock();
     this.netRole = 'client';
-    this.net.joinRoom(code);
+    this.net.joinRoom(code, relayOnly);
   }
 
   public cancelLobbyNetwork(): void {

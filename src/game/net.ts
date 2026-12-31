@@ -8,35 +8,42 @@ export const MAX_JOIN_RETRIES = 1;
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 /**
- * Public STUN + free TURN relay servers for reliable WebRTC NAT traversal
+ * Public STUN + static ExpressTURN relay servers for reliable WebRTC NAT traversal
  * across home Wi-Fi, 4G/5G mobile data, and strict CGNAT/firewall routers.
  */
 export const PEER_ICE_CONFIG: RTCConfiguration = {
   iceServers: [
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
-    { urls: 'stun:stun.cloudflare.com:3478' },
     {
-      urls: 'turn:openrelay.metered.ca:80',
-      username: 'openrelayproject',
-      credential: 'openrelayproject',
-    },
-    {
-      urls: 'turn:openrelay.metered.ca:443',
-      username: 'openrelayproject',
-      credential: 'openrelayproject',
-    },
-    {
-      urls: 'turn:openrelay.metered.ca:443?transport=tcp',
-      username: 'openrelayproject',
-      credential: 'openrelayproject',
+      urls: [
+        'turn:free.expressturn.com:3478',
+        'turn:free.expressturn.com:3478?transport=tcp',
+      ],
+      username: '000000002114077600',
+      credential: 'smOJBsW7jpTnZDia4jtEonrrwoM=',
     },
   ],
+  iceCandidatePoolSize: 10,
 };
+
+/**
+ * Builds the RTCConfiguration for PeerJS, forcing `iceTransportPolicy: 'relay'`
+ * when Strict Network Mode (Relay) is enabled.
+ */
+export function buildPeerIceConfig(relayOnly = false): RTCConfiguration {
+  return relayOnly
+    ? {
+        ...PEER_ICE_CONFIG,
+        iceTransportPolicy: 'relay',
+      }
+    : {
+        ...PEER_ICE_CONFIG,
+      };
+}
 
 export const PEER_CONSTRUCTOR_OPTIONS = {
   secure: true,
-  debug: 1,
   config: PEER_ICE_CONFIG,
 } as const;
 
@@ -175,10 +182,19 @@ export class PeerNetManager {
   private pingTimer: ReturnType<typeof setInterval> | null = null;
   private connectTimeout: ReturnType<typeof setTimeout> | null = null;
   private joinRetriesLeft = 0;
+  private relayOnly = false;
   private callbacks: NetCallbacks;
 
   constructor(callbacks: NetCallbacks) {
     this.callbacks = callbacks;
+  }
+
+  public setRelayOnly(enabled: boolean): void {
+    this.relayOnly = enabled;
+  }
+
+  public getRelayOnly(): boolean {
+    return this.relayOnly;
   }
 
   public getRole(): NetRole {
@@ -256,7 +272,8 @@ export class PeerNetManager {
     this.pingTimer = setInterval(sendPing, PING_INTERVAL_MS);
   }
 
-  public hostRoom(): string {
+  public hostRoom(relayOnly?: boolean): string {
+    if (relayOnly !== undefined) this.relayOnly = relayOnly;
     this.disconnect();
     const code = generateRoomCode();
     this.roomCode = code;
@@ -265,8 +282,7 @@ export class PeerNetManager {
 
     const peer = new Peer(buildPeerId(code), {
       secure: PEER_CONSTRUCTOR_OPTIONS.secure,
-      debug: PEER_CONSTRUCTOR_OPTIONS.debug,
-      config: PEER_ICE_CONFIG,
+      config: buildPeerIceConfig(this.relayOnly),
     });
     this.peer = peer;
     this.attachSignalingReconnect(peer);
@@ -290,7 +306,7 @@ export class PeerNetManager {
       if (this.peer !== peer) return;
       if (err.type === 'unavailable-id') {
         // Rare 4-char collision: retry automatically with a fresh code
-        this.hostRoom();
+        this.hostRoom(this.relayOnly);
         return;
       }
       // Don't drop a live connected P2P game over a transient signaling blip
@@ -304,7 +320,8 @@ export class PeerNetManager {
     return code;
   }
 
-  public joinRoom(rawCode: string): void {
+  public joinRoom(rawCode: string, relayOnly?: boolean): void {
+    if (relayOnly !== undefined) this.relayOnly = relayOnly;
     const code = sanitizeRoomCode(rawCode);
     if (code.length !== 4) {
       this.callbacks.onStatusChange('error', 'Enter a 4-character room code.');
@@ -329,8 +346,7 @@ export class PeerNetManager {
 
     const peer = new Peer({
       secure: PEER_CONSTRUCTOR_OPTIONS.secure,
-      debug: PEER_CONSTRUCTOR_OPTIONS.debug,
-      config: PEER_ICE_CONFIG,
+      config: buildPeerIceConfig(this.relayOnly),
     });
     this.peer = peer;
     this.attachSignalingReconnect(peer);

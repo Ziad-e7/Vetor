@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   buildInviteLink,
+  buildPeerIceConfig,
   buildPeerId,
   CONNECT_TIMEOUT_MS,
   formatConnectionStatus,
@@ -16,28 +17,28 @@ import {
   smoothPingRtt,
 } from './net';
 
-test('PEER_ICE_CONFIG includes public STUN and openrelay TURN servers for strict NATs', () => {
+test('PEER_ICE_CONFIG uses exact ExpressTURN credentials, STUN servers, and iceCandidatePoolSize 10', () => {
   const servers = PEER_ICE_CONFIG.iceServers ?? [];
-  const urls = servers.flatMap((s) => (Array.isArray(s.urls) ? s.urls : [s.urls]));
+  assert.equal(servers.length, 3);
+  assert.deepEqual(servers[0], { urls: 'stun:stun.l.google.com:19302' });
+  assert.deepEqual(servers[1], { urls: 'stun:stun1.l.google.com:19302' });
+  assert.deepEqual(servers[2], {
+    urls: [
+      'turn:free.expressturn.com:3478',
+      'turn:free.expressturn.com:3478?transport=tcp',
+    ],
+    username: '000000002114077600',
+    credential: 'smOJBsW7jpTnZDia4jtEonrrwoM=',
+  });
 
-  assert.ok(urls.includes('stun:stun.l.google.com:19302'));
-  assert.ok(urls.includes('stun:stun1.l.google.com:19302'));
-  assert.ok(urls.includes('stun:stun.cloudflare.com:3478'));
-  assert.ok(urls.includes('turn:openrelay.metered.ca:80'));
-  assert.ok(urls.includes('turn:openrelay.metered.ca:443'));
-  assert.ok(urls.includes('turn:openrelay.metered.ca:443?transport=tcp'));
-
-  const turnServers = servers.filter((s) => String(s.urls).startsWith('turn:'));
-  assert.equal(turnServers.length, 3);
-  for (const s of turnServers) {
-    assert.equal(s.username, 'openrelayproject');
-    assert.equal(s.credential, 'openrelayproject');
-  }
-
+  assert.equal(PEER_ICE_CONFIG.iceCandidatePoolSize, 10);
   assert.equal(PEER_CONSTRUCTOR_OPTIONS.secure, true);
-  assert.equal(PEER_CONSTRUCTOR_OPTIONS.debug, 1);
   assert.equal(CONNECT_TIMEOUT_MS, 15000);
   assert.equal(MAX_JOIN_RETRIES, 1);
+
+  assert.equal(buildPeerIceConfig(false).iceTransportPolicy, undefined);
+  assert.equal(buildPeerIceConfig(true).iceTransportPolicy, 'relay');
+  assert.equal(buildPeerIceConfig(true).iceCandidatePoolSize, 10);
 });
 
 test('sanitizeRoomCode trims spaces, uppercases, and strips invalid characters', () => {
